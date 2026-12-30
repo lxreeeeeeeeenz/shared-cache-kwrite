@@ -1,0 +1,13 @@
+build/
+*.ipa
+*.p12
+*.mobileprovision
+*.keychain
+*.keychain-db
+build_logs.txt
+_logserver.py
+_serve.py
+serve.py
+index.html
+ota_install.html
+ota/

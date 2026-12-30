@@ -5,7 +5,7 @@
 	<key>CFBundleExecutable</key>
 	<string>dsc-kwrite-tests</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.lxreeeeeeeeenz.dsc-kwrite-tests</string>
+	<string>app.tomato7991.lime1486</string>
 	<key>CFBundleName</key>
 	<string>DSC KWrite Tests</string>
 	<key>CFBundleDisplayName</key>
@@ -28,7 +28,31 @@
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
 	<key>UILaunchStoryboardName</key>
-	<string></string>
+	<string>LaunchScreen</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>SceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Send test results to debug server</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

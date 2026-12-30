@@ -7,15 +7,17 @@
 
 // shared cache kwrite context
 typedef struct {
-    void *mapped;           // mmap'd shared cache base
+    void *mapped;           // mmap'd shared cache base (NULL in runtime-only mode)
     size_t mapped_size;     // mmap'd region size
-    int fd;                 // file descriptor for the cache
+    int fd;                 // file descriptor for the cache (-1 in runtime-only mode)
     uint64_t cache_base;    // runtime shared cache base (_dyld_get_shared_cache_range)
     size_t cache_size;      // runtime shared cache length
-    bool ready;
+    bool ready;             // runtime info available
+    bool file_ready;        // mmap'd file available (needs sandbox escape)
 } dsc_kwrite_ctx_t;
 
-// init: open and mmap the shared cache MAP_SHARED
+// init: always succeeds if shared cache is mapped in memory
+// opens + mmaps the DSC file if sandbox allows, otherwise runtime-only mode
 int dsc_kwrite_init(dsc_kwrite_ctx_t *ctx);
 
 // make the mmap writable via patchentryprot (needs kernel R/W)

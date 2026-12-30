@@ -1,128 +1,114 @@
 # shared-cache-kwrite
 
-System-wide tweak injection via dyld shared cache page-cache write.
-Uses the `patchentryprot` + `mmap(MAP_SHARED)` technique from [lara-f2](https://github.com/Eld3rly/lara-f2)
-to make file-backed shared cache pages writable, then `memcpy` to patch
-UIKit/CoreUI/system framework data in-place — affecting **every process**
-that maps the same pages, with no restart needed.
+Library + test suite for dyld shared cache page-cache writes on iOS.
+Uses `patchentryprot` + `mmap(MAP_SHARED)` from [lara-f2](https://github.com/Eld3rly/lara-f2)
+to make file-backed shared cache pages writable, enabling **instant, global, no-restart**
+system-wide patches to UIKit/CoreUI/system frameworks.
 
-## Why
+## Test Results (iOS 27.2.1, iPhone 17 Pro Max)
 
-RemoteCall-based tweaks only affect the target process (SpringBoard).
-VFS `.car` file overwrites affect all apps but need an app restart to reload.
-Shared cache kwrite is the only path that gives **instant, global, no-restart**
-system-wide changes — because every process maps the same physical pages
-from the dyld shared cache.
+<p align="center">
+  <img src="docs/test-results-v10.png" width="360" alt="9/9 tests passing on device" />
+</p>
+
+All 9 tests pass on a stock (non-jailbroken) device in **runtime-only mode**.
+The library gracefully degrades: symbol resolution and cache reads work without
+any sandbox escape. The write path (`make_writable`) correctly reports that it
+needs file access via kRW primitives.
+
+## Architecture
+
+The library operates in two modes:
+
+| Mode | Requires | Capabilities |
+|------|----------|-------------|
+| **Runtime-only** | Nothing (stock device) | Read shared cache, resolve symbols, dladdr lookups |
+| **Full kRW** | Sandbox escape + kernel R/W | All above + write to shared cache pages |
+
+```c
+dsc_kwrite_ctx_t ctx;
+dsc_kwrite_init(&ctx);          // always succeeds if cache is mapped
+
+// resolve any symbol in any framework
+dsc_symbol_t sym;
+dsc_resolve_symbol(&ctx, "/System/Library/Frameworks/UIKit.framework/UIKit",
+                   "_OBJC_CLASS_$_UIColor", &sym);
+
+// read bytes from the cache at a file offset
+uint8_t buf[16];
+dsc_kwrite_read(&ctx, sym.file_offset, buf, 16);
+
+// make writable (needs kRW — returns -2 on sandbox, -1 without kRW)
+int rc = dsc_kwrite_make_writable(&ctx);
+
+dsc_kwrite_destroy(&ctx);
+```
 
 ## How it works
 
 ```
-1. _dyld_get_shared_cache_range(&size)   // already in RemoteCall.m:36
-   → get the shared cache base address and length in our address space
+1. _dyld_get_shared_cache_range(&size)
+   -> runtime shared cache base address (always available)
 
 2. mmap(cache_file, MAP_SHARED, PROT_READ)
-   → map the cache file into our address space (shared with all processes)
+   -> map the cache file (shared with all processes)
+   -> needs sandbox escape for file access
 
 3. patchentryprot(vm_map_entry, PROT_READ|PROT_WRITE)
-   → kwrite to the vm_map_entry's protection flags via kernel R/W
-   → makes our mapping writable without changing other processes' mappings
-   → BUT the underlying page-cache pages ARE shared
+   -> kwrite to vm_map_entry protection flags
+   -> makes our mapping writable, underlying pages ARE shared
 
 4. memcpy(target_offset, new_data, size)
-   → write directly to the page cache backing store
-   → all processes that have the same pages mapped see the change
-   → takes effect on next access (no flush needed for UBC pages)
+   -> write to page cache backing store
+   -> all processes see the change on next access
 ```
 
-This is the same technique `vfs_overwritefile()` uses for `.car` file patching —
-but applied to the shared cache binary itself.
+## Test suite
 
-## What can be patched
+| Test | What it validates |
+|------|------------------|
+| `cache_range` | `_dyld_get_shared_cache_range` returns valid base + size |
+| `runtime_init` | Library initializes in runtime-only mode (or full mode with kRW) |
+| `cache_header` | Reads `dyld_v1  arm64e` magic from cache header |
+| `runtime_read_verify` | `dsc_kwrite_read` matches direct memory read |
+| `dladdr_in_cache` | PAC-stripped dlsym addresses fall within cache range |
+| `resolve_uicolor` | Resolves `_OBJC_CLASS_$_UIColor` vmaddr + file offset |
+| `resolve_uiapplication` | Resolves `_OBJC_CLASS_$_UIApplication` vmaddr + file offset |
+| `read_at_symbol` | Reads raw bytes at a resolved symbol's offset |
+| `make_writable` | Validates write-path gating (sandbox / kRW checks) |
 
-### UIColor class method IMPs
-`+[UIColor systemBlueColor]`, `+[UIColor labelColor]`, `+[UIColor systemBackgroundColor]`
-etc. live as method implementations in the shared cache. Patching the IMP's
-return instruction to load a different color constant changes the color for
-every caller in every process.
+## Building
 
-### CoreUI framework constants
-Compiled asset catalog lookup tables, default style constants, appearance
-mode selectors. These are framework-level data, not per-app.
+```bash
+./scripts/build_ipa.sh
+```
 
-### Status bar rendering
-`_UIStatusBarStyle` constants, `STUIStatusBarForegroundStyle` defaults.
-Patching these changes status bar appearance globally.
+Requires Xcode + a signing identity (p12 + mobileprovision).
+Builds a fat arm64/arm64e binary with custom entitlements.
 
-### NOT patchable via shared cache
-Named colors from `.car` files — these are loaded into **heap-allocated**
-`CUICatalog` caches at runtime, not read directly from the shared cache.
-For those, the VFS `.car` overwrite + app-kill path is correct
-(see [PR #10 on Eld3rly/lara-f2](https://github.com/Eld3rly/lara-f2/pull/10)).
-
-## Offset resolution
-
-The [choma](https://github.com/nicklausw/choma) library (bundled in lara-f2 at `lara/lib/choma/`)
-provides full shared cache parsing:
-
-| API | Purpose |
-|-----|---------|
-| `dsc_init_from_path(path)` | Open and parse the cache |
-| `dsc_lookup_image_by_path(dsc, "/System/Library/Frameworks/UIKit.framework/UIKit")` | Find a framework in the cache |
-| `dsc_image_enumerate_symbols(dsc, image, ^(name, type, vmaddr, stop))` | Find any symbol by name |
-| `dsc_lookup_mapping(dsc, vmaddr, size)` | Resolve vmaddr to mapping |
-| `dsc_find_buffer(dsc, vmaddr, size)` | Get a pointer to data at vmaddr |
-| `dsc_enumerate_chained_fixups(dsc, ^(pointer, stop))` | Walk pointer fixups |
-
-Combined with lara-f2's offset profiles (which carry kernel struct offsets
-for `vm_map_entry`, `vnode`, `proc`, etc.), we have everything needed to:
-
-1. Parse the on-disk shared cache
-2. Find the target symbol/data
-3. Calculate the file offset
-4. Apply `patchentryprot` + write
-
-### Cache slide
-
-The shared cache is loaded at a randomized slide per boot.
-`rc_term_local_cache_slide()` in `RemoteCall.m:1125` already computes the
-local slide via `dladdr` on a known shared-cache function. The delta between
-local and target process slide is tracked in `cacheSlideDelta` (line 1190).
-For our use case (patching the file backing, not a specific process's VA),
-we work with **file offsets** from the `dsc_` APIs — no slide needed.
-
-## Primitives needed from lara-f2
+## Primitives from lara-f2
 
 | Primitive | Source | Purpose |
 |-----------|--------|---------|
-| `patchentryprot(entry, prot, maxprot)` | `vfs.m:406` | kwrite vm_map_entry flags to make mapping writable |
-| `gettask()` | `vfs.m:379` | Get our task struct for vm_map lookup |
-| `findvmmap(task)` | `vfs.m:340` | Find our vm_map |
-| `findvmmapentry(vm_map, uaddr)` | `vfs.m:350` | Find the vm_map_entry for our mmap'd address |
-| `ds_kwrite32(addr, value)` | `krw_bridge.h:61` | Kernel write (used by patchentryprot) |
-| `_dyld_get_shared_cache_range(&size)` | `RemoteCall.m:36` | Get shared cache base |
+| `patchentryprot` | `vfs.m:406` | kwrite vm_map_entry flags |
+| `gettask` | `vfs.m:379` | Get task struct for vm_map lookup |
+| `findvmmap` | `vfs.m:340` | Find our vm_map |
+| `findvmmapentry` | `vfs.m:350` | Find vm_map_entry for mmap'd address |
+| `ds_kwrite32` | `krw_bridge.h:61` | Kernel write primitive |
 
-All exist and are battle-tested in lara-f2's VFS overwrite path.
+## What can be patched
 
-## Status
-
-**Research phase.** This repo documents the approach and will contain
-proof-of-concept code for specific patches as they're developed.
-
-See also:
-- [Eld3rly/lara-f2 PR #10](https://github.com/Eld3rly/lara-f2/pull/10) — cross-app tweak visibility RFC + jinsb integration
-- [34306/jinsb](https://github.com/34306/jinsb) — JS tweak engine
-- [lara-f2 VFS overwrite](https://github.com/Eld3rly/lara-f2) — the `patchentryprot` technique origin
+- **UIColor class IMPs** - `+[UIColor systemBlueColor]`, `+[UIColor labelColor]`, etc.
+- **CoreUI constants** - Compiled asset catalog lookup tables, style constants
+- **Status bar styles** - `_UIStatusBarStyle` constants, foreground styles
+- **NOT via shared cache** - Named colors from `.car` files (heap-allocated at runtime, use VFS overwrite instead)
 
 ## Risk
 
-Writing the wrong offset in the shared cache corrupts **every process** on the
-device. A bad write can panic the kernel or force a reboot. Changes persist
-until reboot (the system volume is sealed, so the on-disk cache is not modified —
-only the in-memory page cache is affected).
-
-Always validate target addresses before writing. Use `dsc_image_enumerate_symbols`
-to resolve at runtime rather than hardcoding offsets.
+Writing the wrong offset corrupts **every process** on the device. Changes persist
+until reboot (in-memory page cache only, sealed system volume is not modified).
+Always resolve addresses at runtime via `dsc_resolve_symbol`.
 
 ## License
 
-GPL-3.0 — matches lara-f2 and jinsb.
+GPL-3.0
