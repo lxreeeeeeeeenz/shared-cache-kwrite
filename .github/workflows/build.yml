@@ -1,0 +1,94 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: setup xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --find clang
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: install ldid
+        run: brew install ldid
+
+      - name: build IPA
+        run: |
+          chmod +x scripts/build_ipa.sh
+          ./scripts/build_ipa.sh
+
+      - name: upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsc-kwrite-tests-ipa
+          path: |
+            build/dsc-kwrite-tests.ipa
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: download IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: dsc-kwrite-tests-ipa
+          path: build/
+
+      - name: get recent commits
+        run: |
+          COMMITS=$(git log --since="24 hours ago" --pretty=format:"- %h %s" 2>/dev/null || echo "initial release")
+          if [ -z "$COMMITS" ]; then
+            COMMITS="no new commits"
+          fi
+          echo "COMMITS<<EOF" >> $GITHUB_ENV
+          echo "$COMMITS" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: update nightly release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view nightly >/dev/null 2>&1 || \
+          gh release create nightly \
+            --title "Nightly" \
+            --notes "initial nightly" \
+            --prerelease
+
+          gh release edit nightly \
+            --title "Nightly — shared-cache-kwrite tests" \
+            --notes "Test IPA for shared cache kwrite research.
+
+          Sideload via TrollStore or your preferred method.
+          Runs test suite on launch — check device console for results.
+
+          Recent commits:
+          ${COMMITS}" \
+            --prerelease
+
+          gh release upload nightly build/dsc-kwrite-tests.ipa --clobber
